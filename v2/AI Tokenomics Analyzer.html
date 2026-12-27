@@ -1,0 +1,361 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>AI Tokenomics Analyzer v2</title>
+<meta name="description" content="需要量と外部参照データからAPI・GPU調達・電力・設備・運用コストを推計するAI Tokenomics Analyzer v2。">
+<style>
+:root{color-scheme:dark;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+body{background:#0e1220;color:#dfe6f5;font:14px/1.5 system-ui,sans-serif;max-width:860px;margin:0 auto;padding:20px}
+h1 b{color:#f08a24}small{color:#8b97b5;display:block}
+.card{background:#161c2e;border:1px solid #2a3350;border-radius:12px;padding:16px;margin:14px 0}
+.g4{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;text-align:center}
+.big{font-size:22px;font-weight:700}.green{color:#4ade80}
+svg{width:100%;max-width:180px}input[type=range]{width:100%}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:12px;white-space:nowrap}
+th,td{padding:7px 5px;border-bottom:1px solid #2a3350;text-align:right}th:nth-child(2),td:nth-child(2){text-align:left}
+.bar{height:8px;background:#222a42;border-radius:5px;overflow:hidden}.bar i{display:block;height:100%;background:#38bdf8}
+@media(max-width:640px){.g4{grid-template-columns:1fr 1fr}}
+.tabs button,.btn{background:#222a42;color:#dfe6f5;border:1px solid #38bdf8;border-radius:6px;padding:5px 12px;margin:0 6px 6px 0;cursor:pointer}.tabs button[aria-selected=true]{background:#38bdf8;color:#0e1220;font-weight:700}input:not([type=range]):not([type=checkbox]),textarea,select{background:#0e1220;color:#dfe6f5;border:1px solid #2a3350;border-radius:6px;padding:4px 8px;max-width:100%}textarea{width:100%;box-sizing:border-box}
+</style></head><body>
+<button class="btn" id="lang" style="float:right">English</button><h1>AI <b>Tokenomics</b> Analyzer</h1><small id="src"></small>
+<div>為替 1ドル= <input id="fx" type="number" step="0.1" value="161.9" style="width:80px">円</div><div class="tabs" role="tablist"></div>
+<section data-t="経営・経理"><div class="card g4" id="kpi"></div>
+<div class="card"><b>月次予実と予測（2026年度：4月〜翌3月）</b>
+<div>年度予算 <input id="budget" type="number" value="160000000">円 月次成長率 <input id="gr" type="number" step="0.5" value="3" style="width:60px">% 施策の開始月 <select id="sm"><option value="9">1月</option><option value="10">2月</option><option value="11">3月</option></select></div>
+<div id="trend" style="display:flex;align-items:flex-end;gap:4px;height:90px;margin-top:10px"></div><small>青は実績、紫は見込みと予測</small>
+<div class="scroll"><table><thead><tr><th>月</th><th style="text-align:left">区分</th><th>予算</th><th>金額</th><th>差異</th><th>施策適用後</th></tr></thead><tbody id="months"></tbody></table></div>
+<div id="fc"></div><button class="btn" id="copy">CSVをコピー</button><span id="copied"></span>
+<small>請求実績（4月から1行に1か月分の金額・円）を貼ると置き換わります</small><textarea id="act" rows="3"></textarea></div>
+<div class="card"><b>月次支出の予測（ファンチャート）</b><div id="fan"></div><small>青：実績、紫：予測の中央値。帯は濃い順に50%・80%・95%（過去の誤差からの推定）</small></div>
+<div class="card"><b>累計のステップチャートと予測の幅</b><div id="step"></div><small>灰：予算、青：実績、紫：予測、薄紫：およそ80%の幅（誤差が独立で同じ傾向という仮定）</small><div class="g4" id="err"></div></div>
+<div class="card"><b>費用科目別（当月見込み、ダミー構成比）</b><div class="scroll"><table id="acct"></table></div></div></section>
+<section data-t="配賦" hidden><div class="card"><b>費用の流れ（科目 → 配賦先）</b><div id="sankey"></div><small>科目の内訳は構成比で按分した仮の値です</small></div><div class="card"><b>責任者と予算</b><div class="scroll"><table><thead><tr><th>配賦先</th><th style="text-align:left">責任者</th><th>費用</th><th>予算</th><th>差異</th></tr></thead><tbody id="alloc"></tbody></table></div></div></section>
+<section data-t="施策と実績" hidden><div class="card g4" id="stages"></div><div class="card"><b>モデル置き換えの試算（品質は未検証）</b>
+<div>置き換え元 <select id="from"></select> 置き換え先 <input id="to" placeholder="モデル名" value="候補モデル"></div>
+<div>置き換え先の単価（$/100万トークン）入力 <input id="ni" type="number" step="any" style="width:60px"> キャッシュ読 <input id="nr" type="number" step="any" style="width:60px"> キャッシュ書 <input id="nw" type="number" step="any" style="width:60px"> 出力 <input id="no" type="number" step="any" style="width:60px"></div>
+<div>トークン数の増減倍率 <input id="tf" type="number" step="0.05" value="1" style="width:60px"></div><div id="sw"></div></div>
+<div class="card"><b>削減機会</b><small>削減率はダミーの固定値です。チェックした施策を合計に反映。重複分は順に適用して控除</small>
+<label for="conf">確度の下限 <span id="cv"></span></label><input type="range" id="conf" min="0" max="90" step="10" value="50">
+<div class="scroll"><table><thead><tr><th>適用</th><th>施策</th><th>削減/月</th><th>確度</th><th>工数(人日)</th><th>遅延</th><th>品質リスク</th></tr></thead><tbody id="ops"></tbody></table></div></div>
+</section>
+<section data-t="調達判断" hidden><div class="card"><b>前提（すべて仮の値。自社の値に置き換えてください）</b><div class="g4" style="text-align:left"><label>月間トークン数（百万）<br><input class="mk" id="mt" type="number" step="any" value="30000"></label><label>API単価 $/100万（入出力の平均）<br><input class="mk" id="ai" type="number" step="any" value="2"></label><label>GPU1基の処理量（トークン/秒）<br><input class="mk" id="tps" type="number" step="any" value="3000"></label><label>平均稼働率 %<br><input class="mk" id="ut" type="number" step="any" value="40"></label><label>GPU賃借料 $/時・基<br><input class="mk" id="rh" type="number" step="any" value="2.5"></label><label>GPU購入額 円/基（サーバー込み）<br><input class="mk" id="bp" type="number" step="any" value="6000000"></label><label>償却年数<br><input class="mk" id="yr" type="number" step="any" value="5"></label><label>消費電力 kW/基（サーバー込み）<br><input class="mk" id="kw" type="number" step="any" value="1.2"></label><label>PUE<br><input class="mk" id="pue" type="number" step="any" value="1.4"></label><label>電力単価 円/kWh<br><input class="mk" id="kwh" type="number" step="any" value="30"></label><label>設置・保守費 円/月・基<br><input class="mk" id="dc" type="number" step="any" value="50000"></label><label>運用人件費 円/月<br><input class="mk" id="lab" type="number" step="any" value="1500000"></label><label>AIで浮いた時間 時間/月<br><input class="mk" id="hr" type="number" step="any" value="3000"></label><label>時間単価 円<br><input class="mk" id="wage" type="number" step="any" value="4000"></label></div></div>
+<div class="card"><b>エージェントから処理量を計算</b><label style="display:block"><input type="checkbox" id="useag"> 月間トークン数をここから計算する</label><div class="g4" style="text-align:left"><label>稼働エージェント数<br><input class="mk" id="na" type="number" step="any" value="30"></label><label>1体あたりタスク数/月<br><input class="mk" id="tpa" type="number" step="any" value="2000"></label><label>1タスクのトークン（千）<br><input class="mk" id="tok" type="number" step="any" value="500"></label><label>ピーク時の同時稼働数<br><input class="mk" id="par" type="number" step="any" value="12"></label></div><div id="agout"></div></div>
+<div class="card"><b>API・GPU賃借・GPU所有の月額比較</b><div class="scroll"><table id="make"></table></div><div id="verdict"></div><div id="be"></div><small>青：API、黄：賃借、緑：所有。縦軸は月額、横軸は月間トークン数。下の色帯は最安の方式。品質が同等という仮定です</small></div>
+<div class="card"><b>生産性</b><div class="g4" id="prod"></div><div id="ptrend"></div><small>棒：成功タスク数、橙の線：成功タスク単価、緑の線：エージェント1体あたりの成功タスク数（それぞれの最大値を上端に表示）</small>
+<div class="scroll"><table id="ptable"></table></div><small>実績は「エージェント数,成功タスク数,浮いた時間」を4月から1行ずつ貼ります。費用は経営・経理タブの実績を使います</small><textarea id="pact" rows="3"></textarea></div></section>
+<section data-t="分析" hidden><div class="card"><b>投資評価（API利用と比べたGPU所有、税引前）</b><div>割引率（年） <input id="dr" type="number" step="0.5" value="8" style="width:60px">%</div><div class="g4" id="inv"></div><div id="invg"></div><small>割引後の累積キャッシュフロー。赤は未回収、緑は回収後</small></div>
+<div class="card"><b>費用増減の要因分解（直近の前月比）</b><div id="varg"></div></div>
+<div class="card"><b>回帰分析（月次費用と成功タスク数）</b><div id="regg"></div><div class="g4" id="reg"></div><small id="regnote"></small></div></section>
+<section data-t="技術詳細" hidden><div class="card"><b>削減可能性（ダミー）</b><div class="g4" id="gauges"></div></div>
+<div class="card"><b>ログ取込</b><small>Claude Code / Cowork / Codex / Copilot の .json・.jsonl（複数可）。ブラウザー内で処理します</small><input type="file" id="logs" multiple accept=".json,.jsonl">
+<div>未登録モデルの仮単価（$/100万トークン）<br>入力 <input id="pi" type="number" value="3" style="width:60px"> キャッシュ読 <input id="pr" type="number" value="0.3" style="width:60px"> キャッシュ書 <input id="pw" type="number" value="3.75" style="width:60px"> 出力 <input id="po" type="number" value="15" style="width:60px"></div><div class="scroll"><table id="mp"></table></div><div class="g4" id="logkpi"></div><div id="logsum"></div></div>
+<div class="card"><b>GPUメトリクス</b><small>DCGM exporter・vLLMのPrometheus形式、または nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.total,power.draw --format=csv の出力</small>
+<input type="file" id="gfile" accept=".txt,.csv,.prom"><textarea id="gtext" rows="4" placeholder="ここに貼り付け"></textarea><button class="btn" id="gread">読み込む</button>
+<div>定期取得URL <input id="gurl" placeholder="http://localhost:9400/metrics"><button class="btn" id="gpoll">開始</button><small>このHTMLをダウンロードして開いた場合のみ利用可。取得先のCORS許可も必要です</small></div><div id="gout"></div></div><div class="card"><b>GPU実行の内訳</b><small>簡略モデルによる推定（実測ではありません）。GPU費（ダミー月13,000ドル）を時間比で配分</small>
+<div id="st"></div><div id="lanes"></div><small id="leg"></small><div class="big" id="loss"></div>
+<div class="scroll"><table><thead><tr><th>方式</th><th style="text-align:right">計算</th><th>通信</th><th>同期待ち</th><th>仕事なし</th><th>非計算の費用/月</th></tr></thead><tbody id="cmp"></tbody></table></div></div>
+</section>
+<script>
+const total=84000,tasks=210000;
+const cost={api:52000,rag:11000,db:8000,gpu:13000};
+// [名称, 対象, 削減率, 確度, 工数, 遅延, 品質]
+const ops=[["プレフィックス固定","api",.14,90,3,"短縮","低"],["履歴の圧縮","api",.11,60,8,"短縮","中"],["不要チャンク削除","rag",.28,70,5,"短縮","中"],["重複検索のキャッシュ","rag",.12,80,4,"短縮","低"],["DBレプリカ縮小","db",.25,60,3,"微増","低"],["GPU台数の調整","gpu",.30,50,10,"微増","低"],["小型モデルへ振り分け","api",.18,40,15,"短縮","高"]];
+const score=o=>cost[o[1]]*o[2]*o[3]/o[4];ops.sort((a,b)=>score(b)-score(a));
+const on=ops.map(o=>o[3]>=70),$=id=>document.getElementById(id),usd=v=>Math.round(v*(+$("fx").value||161.9)).toLocaleString()+"円";
+function calc(){const min=+$("conf").value,left={...cost},rows=ops.map((o,i)=>{const show=o[3]>=min,use=show&&on[i],s=left[o[1]]*o[2];if(use)left[o[1]]-=s;return{o,i,show,use,s}});return{rows,left}}
+function gauge(name,c,p){return `<div><svg viewBox="0 0 100 58" role="img" aria-label="${name} ${p}%"><path d="M8 52A42 42 0 0 1 92 52" fill="none" stroke="#222a42" stroke-width="10"/><path d="M8 52A42 42 0 0 1 92 52" fill="none" stroke="${c}" stroke-width="10" pathLength="100" stroke-dasharray="${p} 100"/><text x="50" y="50" text-anchor="middle" fill="#dfe6f5" font-size="15" font-weight="700">${p}%</text></svg><small>${name}</small></div>`}
+function draw(){const{rows,left}=calc(),after=Object.values(left).reduce((a,b)=>a+b),save=total-after;
+$("cv").textContent=$("conf").value+"%";
+est=save;
+$("gauges").innerHTML=[["API・トークン","api","#38bdf8"],["RAG検索","rag","#4ade80"],["DB","db","#fbbf24"],["GPU","gpu","#f43f5e"]].map(g=>gauge(g[0],g[2],Math.round((1-left[g[1]]/cost[g[1]])*100))).join("");
+$("ops").innerHTML=rows.filter(r=>r.show).map(r=>`<tr><td><input type="checkbox" data-i="${r.i}" aria-label="${r.o[0]}" ${on[r.i]?"checked":""}></td><td>${r.o[0]}</td><td class="green">${usd(r.s)}</td><td>${r.o[3]}%</td><td>${r.o[4]}</td><td>${r.o[5]}</td><td>${r.o[6]}</td></tr>`).join("");live()}
+
+let est=0,L=null,timer,ready=false,ACT=[];
+const esc=t=>String(t).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const kp=a=>a.map(k=>`<div><small>${k[0]}</small><div class="big">${k[1]}</div></div>`).join("");
+const P={},K=["pi","pr","pw","po"],rate=(m,k)=>+(P[m]?.[k]??$(k).value);
+const cost1=r=>(r.in*rate(r.m,"pi")+r.cr*rate(r.m,"pr")+r.cw*rate(r.m,"pw")+r.out*rate(r.m,"po"))/1e6;
+function models(){const ms=[...new Set(L.flatMap(f=>f.rows.map(r=>r.m)))];
+ $("mp").innerHTML="<tr><th>モデル</th><th>入力</th><th>キャッシュ読</th><th>キャッシュ書</th><th>出力</th><th>費用</th></tr>"+ms.map((m,i)=>`<tr><td>${esc(m)}</td>${K.map(k=>`<td><input type="number" step="any" style="width:60px" data-m="${esc(m)}" data-k="${k}" placeholder="${$(k).value}" value="${P[m]?.[k]??""}"></td>`).join("")}<td data-c="${i}"></td></tr>`).join("");return ms}
+const money=v=>{const y=v*(+$("fx").value||161.9);return y.toLocaleString(undefined,{maximumFractionDigits:y<100?2:0})+"円"};
+function records(text){try{return[JSON.parse(text)]}catch{}return text.split("\n").flatMap(l=>{try{return l.trim()?[JSON.parse(l)]:[]}catch{return[]}})}
+function parse(name,text){let rs=records(text);const msg=new Map(),tools=new Set();let calls=0,dup=0,proj=name,model="不明",prev=null,estd=false,kind="Claude Code / Cowork";const rows=[];
+ // Copilotの追記型ログを復元
+ if(rs[0]?.kind===0){let st=rs[0].v;for(const o of rs.slice(1)){const k=o.k||[];let q=st;for(const x of k.slice(0,-1))q=q?.[x];const z=k.at(-1);if(q==null||z===undefined)continue;if(o.kind===1)q[z]=o.v;else if(o.kind===2&&Array.isArray(q[z]))q[z].push(...o.v);else if(o.kind===3)delete q[z]}rs=[st]}
+ rs.forEach((o,i)=>{const day=t=>t?new Date(t).toISOString().slice(0,10):"日付なし";proj=o.cwd||o.payload?.cwd||proj;if(o.payload?.model)model=o.payload.model;
+  if(o.requests){kind="Copilot";for(const q of o.requests){const m=q.result?.metadata||{},has=m.promptTokens!=null;if(!has)estd=true;
+    rows.push({d:day(q.timestamp||o.creationDate),m:q.modelId||"copilot",in:has?m.promptTokens:Math.ceil((q.message?.text||"").length/3),cr:0,cw:0,out:has?(m.outputTokens??m.completionTokens??0):Math.ceil(JSON.stringify(q.response||[]).length/3)})}}
+  const inf=o.payload?.type==="token_count"&&o.payload.info;
+  if(inf){kind="Codex";const t=inf.total_token_usage,l=inf.last_token_usage;let u=l;if(t){u={};for(const k of["input_tokens","cached_input_tokens","output_tokens"])u[k]=(t[k]||0)-(prev?.[k]||0);if(u.input_tokens<0)u=l||t;prev=t}
+    if(u)rows.push({d:day(o.timestamp),m:model,in:(u.input_tokens||0)-(u.cached_input_tokens||0),cr:u.cached_input_tokens||0,cw:0,out:u.output_tokens||0})}
+  const m=o.message,u=m?.usage;if(u)msg.set(m.id||i,{d:day(o.timestamp||o._audit_timestamp),m:m.model||"不明",in:u.input_tokens||0,cr:u.cache_read_input_tokens||0,cw:u.cache_creation_input_tokens||0,out:u.output_tokens||0});
+  const c=Array.isArray(m?.content)?m.content.filter(x=>x.type==="tool_use"):o.payload?.type==="function_call"?[{name:o.payload.name,input:o.payload.arguments,id:o.payload.call_id}]:[];
+  for(const x of c){const id=x.id||i+x.name,key=x.name+JSON.stringify(x.input);if(tools.has(id))continue;tools.add(id);calls++;if(tools.has(key))dup++;tools.add(key)}});
+ rows.push(...msg.values());
+ if(!rows.length)for(const o of rs){const t=String(o.type||""),c=o.content??o.result??o.input;if(c==null||!/user|assistant|tool/.test(t))continue;estd=true;const n=Math.ceil((typeof c==="string"?c:JSON.stringify(c)).length/3),a=t.startsWith("assistant");rows.push({d:String(o.ts||o.timestamp||"日付なし").slice(0,10),m:"不明",in:a?0:n,cr:0,cw:0,out:a?n:0})}
+ return{name,kind,proj,rows,calls,dup,estd}}
+let csv="";
+function fin(){const fx=+$("fx").value||161.9,yen=v=>Math.round(v).toLocaleString()+"円",g=1+$("gr").value/100,bud=+$("budget").value/12,sm=+$("sm").value;
+ const pasted=String($("act").value||"").split("\n").map(x=>+x.replace(/[^\d.]/g,"")).filter(x=>x>0).slice(0,12);
+ const act=pasted.length?pasted:[10.4,11.1,10.9,11.8,12.6,12.1,12.9,13.3].map(v=>v*1e6);ACT=act;const n=act.length,rows=[];let last=act[n-1];
+ for(let i=0;i<12;i++){const v=i<n?act[i]:(last*=g);const after=i>=Math.max(sm,n)?v-est*fx:v;
+  rows.push({m:(i+3)%12+1+"月",k:i<n?"実績":i==n?"見込み":"予測",v,after})}
+ const total=rows.reduce((a,r)=>a+r.v,0),aft=rows.reduce((a,r)=>a+r.after,0),B=bud*12,d=x=>(x>0?"+":"−")+yen(Math.abs(x)),col=x=>x>0?"#f43f5e":"#4ade80",cur=rows[Math.min(n,11)];
+ $("kpi").innerHTML=[[cur.m+"の"+cur.k,yen(cur.v)],["年度着地予測（成り行き）",yen(total)],["年度予算との差異",d(total-B)],["施策適用後の着地",yen(aft)]].map(k=>`<div><small>${k[0]}</small><div class="big">${k[1]}</div></div>`).join("");
+ const max=Math.max(bud,...rows.map(r=>r.v));
+ $("trend").innerHTML=rows.map(r=>`<div style="flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;text-align:center"><i title="${yen(r.v)}" style="height:${r.v/max*75}%;background:${r.k=="実績"?"#38bdf8":"#a78bfa"}"></i><small>${r.m}</small></div>`).join("");
+ $("months").innerHTML=rows.map(r=>`<tr><td>${r.m}</td><td style="text-align:left">${r.k}</td><td>${yen(bud)}</td><td>${yen(r.v)}</td><td style="color:${col(r.v-bud)}">${d(r.v-bud)}</td><td>${yen(r.after)}</td></tr>`).join("");
+ $("fc").textContent=`年度予算 ${yen(B)} に対し、成り行きでは ${d(total-B)}、施策適用後は ${d(aft-B)}。`;
+ $("acct").innerHTML=[["API利用料",.62],["GPU賃借料",.15],["ソフトウェア・DB利用料",.14],["減価償却費",.09]].map(a=>`<tr><td>${a[0]}</td><td>${yen(cur.v*a[1])}</td></tr>`).join("");
+ const er=[];for(let i=1;i<n;i++)er.push((act[i]-act[i-1]*g)/act[i]);
+ const sd=er.length>1?Math.sqrt(er.reduce((a,e)=>a+e*e,0)/er.length):null,mean=a=>a.reduce((x,y)=>x+y,0)/(a.length||1);
+ let c=0,cb=0,va=0;const pts=rows.map((r,i)=>{c+=r.v;cb+=bud;if(i>=n)va+=(r.v*(sd||0))**2*(i-n+1);const w=1.28*Math.sqrt(va);return{c,cb,lo:c-w,hi:c+w}});
+ const M=Math.max(B,pts[11].hi)*1.05,X=i=>40+i*46,Y=v=>190-v/M*180,path=(k,from,to)=>pts.slice(from,to).map((q,j)=>`${j?"H"+X(from+j)+"V":"M"+X(from)+" "}${Y(q[k])}`).join("")+"H"+X(to);
+ const band="M"+pts.map((q,i)=>`${X(i)} ${Y(q.hi)}L${X(i+1)} ${Y(q.hi)}`).join("L")+"L"+pts.map((q,i)=>`${X(i+1)} ${Y(q.lo)}L${X(i)} ${Y(q.lo)}`).reverse().join("L")+"Z";
+ const ln=(d,col)=>`<path d="${d}" fill="none" stroke="${col}" stroke-width="2"/>`;
+ $("step").innerHTML=`<svg viewBox="0 0 600 210" style="max-width:100%" role="img" aria-label="累計支出と予算"><path d="${band}" fill="#a78bfa" opacity=".25"/>${ln(path("cb",0,12),"#8b97b5")}${ln(path("c",0,n),"#38bdf8")}${n<12?ln(path("c",n,12),"#a78bfa"):""}${rows.map((r,i)=>`<text x="${X(i)+23}" y="205" text-anchor="middle" font-size="10" fill="#8b97b5">${r.m}</text>`).join("")}<text x="40" y="10" font-size="10" fill="#8b97b5">${(M/1e8).toFixed(2)}億円</text></svg>`;
+ const pc=v=>sd==null?"—":(v*100).toFixed(1)+"%";
+ $("err").innerHTML=[["平均絶対誤差率（MAPE）",pc(mean(er.map(Math.abs)))],["偏り（正は過小予測）",pc(mean(er))],["誤差のばらつき（RMSE）",pc(sd)],["年度着地の幅",sd==null?"—":`${(pts[11].lo/1e8).toFixed(2)}〜${(pts[11].hi/1e8).toFixed(2)}億円`]].map(k=>`<div><small>${k[0]}</small><b>${k[1]}</b></div>`).join("");
+ const top=Math.max(bud,...rows.map((r,i)=>r.v*(1+1.96*(sd||0)*Math.sqrt(Math.max(0,i-n+1)))))*1.05,FY=v=>190-Math.max(0,v)/top*180,FX=i=>50+i*48,fut=[[n-1,rows[n-1].v,0],...rows.slice(n).map((r,j)=>[n+j,r.v,r.v*(sd||0)*Math.sqrt(j+1)])];
+ const fan=[1.96,1.282,.674].map(z=>`<path d="M${fut.map(q=>`${FX(q[0])} ${FY(q[1]+z*q[2])}`).join("L")}L${[...fut].reverse().map(q=>`${FX(q[0])} ${FY(q[1]-z*q[2])}`).join("L")}Z" fill="#a78bfa" opacity=".25"/>`).join("");
+ const pl=(a,col)=>`<polyline points="${a.map(q=>`${FX(q[0])},${FY(q[1])}`).join(" ")}" fill="none" stroke="${col}" stroke-width="2"/>`;
+ $("fan").innerHTML=`<svg viewBox="0 0 600 210" style="max-width:100%" role="img" aria-label="月次支出の予測と確率帯">${n<12&&sd!=null?fan:""}<path d="M50 ${FY(bud)}H${FX(11)}" stroke="#8b97b5" stroke-dasharray="4"/><text x="50" y="${FY(bud)-4}" font-size="10" fill="#8b97b5">月予算</text>${pl(rows.slice(0,n).map((r,i)=>[i,r.v]),"#38bdf8")}${n<12?pl(fut,"#a78bfa"):""}${rows.map((r,i)=>`<text x="${FX(i)}" y="205" text-anchor="middle" font-size="10" fill="#8b97b5">${r.m}</text>`).join("")}<text x="2" y="10" font-size="10" fill="#8b97b5">${(top/1e4).toFixed(0)}万円</text></svg>`;
+ if(ready)ptrend();
+ csv="月,区分,予算,金額,差異,施策適用後\n"+rows.map(r=>[r.m,r.k,bud,r.v,r.v-bud,r.after].map(x=>typeof x=="number"?Math.round(x):x).join(",")).join("\n")}
+for(const i of["gr","sm","act","budget"]){$(i).oninput=fin;$(i).onchange=fin}
+$("copy").onclick=()=>navigator.clipboard.writeText(lang=="en"?csv.split("\n").map(l=>l.split(",").map(tr).join(",")).join("\n"):csv).then(()=>$("copied").textContent="コピーしました").catch(()=>$("copied").textContent="コピーできませんでした");
+function sankey(names){const L1=L?[["API利用料",1]]:[["API利用料",.62],["GPU賃借料",.15],["ソフトウェア・DB",.14],["減価償却費",.09]],tot=names.reduce((a,x)=>a+x[2],0)||1,H=220,k=H/tot,col=["#38bdf8","#f43f5e","#fbbf24","#4ade80"];
+ let y=10,h="",lo=L1.map((a,i)=>{const o={y,off:y};y+=a[1]*H+8;return o}),ry=10;
+ names.forEach(n=>{const size=n[2]*k;let t=ry;L1.forEach((a,i)=>{const w=a[1]*size,s0=lo[i].off;lo[i].off+=w;h+=`<path d="M130 ${s0}C280 ${s0} 280 ${t} 430 ${t}v${w}C280 ${t+w} 280 ${s0+w} 130 ${s0+w}Z" fill="${col[i]}" opacity=".45"/>`;t+=w});
+  h+=`<rect x="430" y="${ry}" width="8" height="${size}" fill="#dfe6f5"/><text x="444" y="${ry+size/2+4}" font-size="11" fill="#dfe6f5">${esc(String(n[0]).split(/[\\/]/).pop().slice(0,14))}</text>`;ry+=size+8});
+ L1.forEach((a,i)=>h+=`<rect x="122" y="${lo[i].y}" width="8" height="${a[1]*H}" fill="${col[i]}"/><text x="116" y="${lo[i].y+a[1]*H/2+4}" text-anchor="end" font-size="11" fill="#dfe6f5">${a[0]}</text>`);
+ $("sankey").innerHTML=`<svg viewBox="0 0 580 ${Math.max(y,ry)+4}" style="max-width:100%" role="img" aria-label="科目から配賦先への費用の流れ">${h}</svg>`}
+function live(){let spend,names;
+ if(L){const all=L.flatMap(f=>f.rows.map(r=>({...r,p:f.proj,c:cost1(r)})));spend=all.reduce((a,r)=>a+r.c,0);
+  const by=k=>all.reduce((o,r)=>(o[r[k]]=(o[r[k]]||0)+r.c,o),{});names=Object.entries(by("p")).map(([n,v])=>[n,"未設定",v,null]);
+  const sum=k=>all.reduce((a,r)=>a+r[k],0),hit=sum("cr")/(sum("in")+sum("cr")+sum("cw")||1),gain=Object.keys(by("m")).reduce((a,m)=>{const x=all.filter(r=>r.m===m),t=k=>x.reduce((n,r)=>n+r[k],0),all3=t("in")+t("cr")+t("cw"),add=Math.max(0,Math.min(t("in"),all3*.8-t("cr")));return a+add*(rate(m,"pi")-rate(m,"pr"))/1e6},0);
+  const bm=by("m");document.querySelectorAll("#mp [data-c]").forEach((e,i)=>e.textContent=money(Object.values(bm)[i]||0));
+  $("logkpi").innerHTML=kp([["取込期間の費用",money(spend)],["キャッシュ率",Math.round(hit*100)+"%"],["キャッシュ改善の試算",money(Math.max(0,gain))],["同一ツール呼出",L.reduce((a,f)=>a+f.dup,0)+" / "+L.reduce((a,f)=>a+f.calls,0)]]);
+  $("logsum").innerHTML=L.map(f=>`<div>${esc(f.name)}：${f.kind}、${f.rows.length}件${f.estd?"（一部は文字数からの推定）":""}${f.rows.length?"":"（使用量を読み取れません）"}</div>`).join("")+"<small>キャッシュ改善は、ヒット率を80%にした場合の仮定です</small>";
+ }else{$("logkpi").innerHTML="";
+  names=[["カスタマー対応","佐藤",38000,36000],["社内検索","鈴木",22000,25000],["開発支援","高橋",17000,18000],["未配賦","未設定",7000,null]]}
+ fin();
+ $("alloc").innerHTML=names.map(n=>`<tr><td>${esc(n[0])}</td><td style="text-align:left">${n[1]}</td><td>${money(n[2])}</td><td>${n[3]?money(n[3]):"—"}</td><td style="color:${n[3]&&n[2]>n[3]?"#f43f5e":"#4ade80"}">${n[3]?(n[2]>n[3]?"+":"−")+money(Math.abs(n[2]-n[3])):"—"}</td></tr>`).join("");
+ sankey(names);
+ $("stages").innerHTML=kp([["試算",usd(est)],["検証済み（ダミー）",usd(9800)],["実現（ダミー）",usd(6200)],["切り戻し（ダミー）","1件"]]);
+ $("src").textContent=L?"配賦と技術詳細の指標は取込ログ、経理の予実はダミーか貼付値、施策とGPUはダミー":"ダミーデータ（円表示）";if(ready)swap()}
+function gpuRead(text){const g={},v={};
+ for(const l of text.split("\n")){const m=l.match(/^([A-Za-z_:][\w:]*)(\{[^}]*\})?\s+([-\d.eE+]+)/);
+  if(m){const id=m[2]?.match(/gpu="([^"]*)"/)?.[1];if(m[1].startsWith("DCGM_")&&id!=null)(g[id]??={})[m[1]]=+m[3];else if(m[1].startsWith("vllm:"))v[m[1]]=(v[m[1]]||0)+ +m[3]}
+  else{const c=l.split(",").map(x=>parseFloat(x));if(c.length>=5&&!isNaN(c[0]))g[c[0]]={DCGM_FI_DEV_GPU_UTIL:c[1],DCGM_FI_DEV_FB_USED:c[2],DCGM_FI_DEV_FB_FREE:c[3]-c[2],DCGM_FI_DEV_POWER_USAGE:c[4]}}}
+ const n=x=>x==null||isNaN(x)?"—":Math.round(x*10)/10,rows=Object.entries(g).map(([i,x])=>{const u=x.DCGM_FI_DEV_FB_USED,f=x.DCGM_FI_DEV_FB_FREE;return`<tr><td>${esc(i)}</td><td>${n(x.DCGM_FI_DEV_GPU_UTIL)}%</td><td>${n(x.DCGM_FI_PROF_SM_ACTIVE*100)}%</td><td>${n(u/(u+f)*100)}%</td><td>${n(x.DCGM_FI_DEV_POWER_USAGE)}W</td></tr>`}).join("");
+ const q=v["vllm:prefix_cache_queries_total"],h=v["vllm:prefix_cache_hits_total"];
+ $("gout").innerHTML=rows||Object.keys(v).length?`<div class="scroll"><table><tr><th>GPU</th><th>使用率</th><th>SM稼働</th><th>メモリー</th><th>電力</th></tr>${rows}</table></div>${q?`<div>vLLMプレフィックスキャッシュ命中率 ${n(h/q*100)}%</div>`:""}<small>取得 ${new Date().toLocaleTimeString()}。通信・同期待ちはこれらの指標では分解できません</small>`:"対応する指標がありません"}
+$("logs").onchange=async e=>{L=await Promise.all([...e.target.files].map(async f=>parse(f.name,await f.text())));if(!L.some(f=>f.rows.length)){$("logsum").textContent="使用量を読み取れるログがありません";L=null;return}models();live()};
+$("mp").oninput=e=>{const{m,k}=e.target.dataset;(P[m]??={});if(e.target.value==="")delete P[m][k];else P[m][k]=e.target.value;live()};
+$("fx").addEventListener?.("input",()=>{draw();gpu()});
+for(const i of["pi","pr","pw","po"])$(i).oninput=live;
+$("gread").onclick=()=>gpuRead($("gtext").value);
+$("gfile").onchange=async e=>e.target.files[0]&&gpuRead(await e.target.files[0].text());
+$("gpoll").onclick=()=>{clearInterval(timer);const f=()=>fetch($("gurl").value).then(r=>r.text()).then(gpuRead).catch(()=>{clearInterval(timer);$("gout").textContent="取得できません。URLとCORSを確認するか、貼り付けてください"});f();timer=setInterval(f,15000)};
+const demo=[{m:"現行モデル（ダミー）",in:8e9,cr:2e10,cw:0,out:1.466e9}];
+function swap(){const all=L?L.flatMap(f=>f.rows):demo,ms=[...new Set(all.map(r=>r.m))],sel=$("from").value;
+ $("from").innerHTML=ms.map(m=>`<option ${m===sel?"selected":""}>${esc(m)}</option>`).join("");const m=ms.includes(sel)?sel:ms[0],x=all.filter(r=>r.m===m),v=["ni","nr","nw","no"].map(k=>$(k).value);
+ if(v.some(z=>z===""||z==null)){$("sw").textContent="置き換え先の単価を4つ入力してください（使わない項目は0）";return}
+ const now=x.reduce((a,r)=>a+cost1(r),0),next=x.reduce((a,r)=>a+r.in*v[0]+r.cr*v[1]+r.cw*v[2]+r.out*v[3],0)/1e6*$("tf").value,d=next-now;
+ $("sw").innerHTML=`<div class="big">${money(now)} → ${esc($("to").value)} ${money(next)}</div><div style="color:${d>0?"#f43f5e":"#4ade80"}">${d>0?"増加 ":"削減 "}${money(Math.abs(d))}${L?"（取込期間）":"（月額・ダミー）"}</div>`}
+for(const i of["from","to","ni","nr","nw","no","tf","fx","pi","pr","pw","po"])$(i).addEventListener?.("input",swap);
+const secs=[...document.querySelectorAll("section")],bar=document.querySelector(".tabs");
+const tabLabels=["FINANCIALS","ALLOCATION","IMPACT","PROCUREMENT","INTELLIGENCE","ENGINEERING"];bar.innerHTML=secs.map((x,i)=>`<button role="tab" aria-selected="${!i}">${tabLabels[i]||x.dataset.t}</button>`).join("");
+[...bar.children].forEach((t,i)=>t.onclick=()=>secs.forEach((x,j)=>{x.hidden=i!=j;bar.children[j].setAttribute("aria-selected",i==j)}));
+$("conf").oninput=draw;$("ops").onchange=e=>{on[e.target.dataset.i]=e.target.checked;draw()};draw();
+// 時間比率(%)：計算, 通信, 同期待ち, 仕事なし
+const par={TP:[58,22,12,8],PP:[52,10,13,25],DP:[71,3,6,20],Hybrid:[65,13,9,13]},cols=["#4ade80","#38bdf8","#fbbf24","#f43f5e"],names=["計算","通信","同期待ち","仕事なし"];
+const waste=k=>13000*(100-par[k][0])/100;let cur="TP";
+function gpu(){$("st").innerHTML=Object.keys(par).map(k=>`<button data-k="${k}" aria-pressed="${k==cur}" style="background:${k==cur?"#2a3554":"#222a42"};color:#dfe6f5;border:1px solid #38bdf8;border-radius:6px;padding:4px 12px;margin:8px 6px 4px 0;cursor:pointer">${k}</button>`).join("");
+$("lanes").innerHTML=[0,1,2,3].map(g=>{let h="";for(let n=0;n<4;n++)par[cur].forEach((v,i)=>{const j=i==2?1+(g-1.5)*.2:i==0?1-(g-1.5)*.03:1;h+=`<i title="${names[i]}" style="flex:${v*j};background:${cols[i]}"></i>`});return `<div style="display:flex;align-items:center;gap:8px;margin-top:5px"><span>GPU${g}</span><div style="display:flex;flex:1;height:14px">${h}</div></div>`}).join("");
+$("leg").innerHTML=names.map((n,i)=>`<span style="color:${cols[i]}">■</span> ${n}　`).join("");
+$("loss").textContent="非計算時間の費用 "+usd(waste(cur))+"/月";
+$("cmp").innerHTML=Object.keys(par).map(k=>`<tr><td>${k}</td><td>${par[k][0]}%</td><td>${par[k][1]}%</td><td>${par[k][2]}%</td><td>${par[k][3]}%</td><td>${usd(waste(k))}</td></tr>`).join("")}
+$("st").onclick=e=>{if(e.target.dataset.k){cur=e.target.dataset.k;gpu()}};gpu();
+const chart=(id,label,h)=>$(id).innerHTML=`<svg viewBox="0 0 600 220" style="max-width:100%" role="img" aria-label="${label}">${h}</svg>`,tx=(x,y,t,c="#8b97b5")=>`<text x="${x}" y="${y}" text-anchor="middle" font-size="11" fill="${c}">${t}</text>`,oku=v=>(v/1e8).toFixed(2)+"億円";
+function invest(){const v=i=>Math.max(0,+$(i).value||0),fx=+$("fx").value||161.9,yen=x=>Math.round(x).toLocaleString()+"円";
+ const mt=$("useag").checked?v("na")*v("tpa")*v("tok")/1000:v("mt"),cap=v("tps")*3600*730*v("ut")/100/1e6;if(!cap)return;
+ const n=Math.max(1,Math.ceil(mt/cap)),I=n*v("bp"),cf=12*(mt*v("ai")*fx-(n*(v("dc")+v("kw")*730*v("pue")*v("kwh"))+v("lab"))),Y=Math.max(1,Math.round(v("yr"))),r=v("dr")/100;
+ const npv=k=>-I+Array.from({length:Y},(_,t)=>cf/(1+k)**(t+1)).reduce((a,b)=>a+b,0);let lo=-.99,hi=10;for(let i=0;i<80;i++){const m=(lo+hi)/2;npv(m)>0?lo=m:hi=m}
+ const cum=[-I];for(let t=1;t<=Y;t++)cum.push(cum[t-1]+cf/(1+r)**t);
+ const up=Math.max(0,...cum),lw=Math.min(0,...cum),F=x=>25+(up-x)/((up-lw)||1)*165,bw=560/cum.length;
+ chart("invg","累積キャッシュフロー",cum.map((c,i)=>`<rect x="${25+i*bw}" y="${Math.min(F(c),F(0))}" width="${bw*.7}" height="${Math.abs(F(c)-F(0))}" fill="${c<0?"#f43f5e":"#4ade80"}"/>`+tx(25+i*bw+bw*.35,c<0?F(c)+13:F(c)-5,oku(c),"#dfe6f5")+tx(25+i*bw+bw*.35,215,i+"年目")).join("")+`<path d="M20 ${F(0)}H585" stroke="#8b97b5"/>`);
+ $("inv").innerHTML=[["初期投資",yen(I)],["正味現在価値（NPV）",yen(npv(r))],["内部収益率（IRR）",cf>0&&I>0?(lo*100).toFixed(1)+"%":"—"],["回収期間（単純）",cf>0?(I/cf).toFixed(1)+"年":"回収不可"]].map(a=>`<div><small>${a[0]}</small><b>${a[1]}</b></div>`).join("")}
+function analyze(r){const yen=x=>(x>0?"+":"")+Math.round(x).toLocaleString()+"円",card=a=>a.map(k=>`<div><small>${k[0]}</small><b>${k[1]}</b></div>`).join(""),n=r.length;
+ if(n>1){const a=r[n-2],b=r[n-1],c0=a.t*a.u,c1=b.t*b.u;const q=(b.t-a.t)*a.u,pr=(b.u-a.u)*b.t,net=c1-c0,M=Math.max(Math.abs(q),Math.abs(pr),Math.abs(net),1),man=v=>Math.round(v/1e4).toLocaleString()+"万円",sg=v=>(v>0?"+":v<0?"−":"±")+man(Math.abs(v));
+  const row=(name,why,v,strong)=>`<div style="display:grid;grid-template-columns:minmax(90px,150px) 1fr 90px;gap:8px;align-items:center;padding:10px 0;${strong?"border-top:1px solid #8b97b5":""}"><div><b>${name}</b><small>${why}</small></div><div style="position:relative;height:22px;background:#10182a"><i style="position:absolute;top:0;bottom:0;width:${Math.abs(v)/M*50}%;${v>0?"left:50%":"right:50%"};background:${v>0?"#f43f5e":"#4ade80"}"></i><i style="position:absolute;left:50%;top:-4px;bottom:-4px;width:1px;background:#dfe6f5"></i></div><b style="text-align:right;color:${v>0?"#f43f5e":"#4ade80"}">${sg(v)}</b></div>`;
+  $("varg").innerHTML=`<div class="big">${a.m} ${man(c0)} → ${b.m} ${man(c1)}</div><small>左の緑は費用減、右の赤は費用増</small>`+row("量の要因",`成功タスク ${a.t.toLocaleString()} → ${b.t.toLocaleString()}件`,q)+row("単価の要因",`1件あたり ${a.u.toFixed(0)} → ${b.u.toFixed(0)}円`,pr)+row("差し引き","前月からの増減",net,true)}
+ const fit=(x,y)=>{const mx=x.reduce((a,b)=>a+b)/n,my=y.reduce((a,b)=>a+b)/n,sxx=x.reduce((a,v)=>a+(v-mx)**2,0),b=x.reduce((a,v,i)=>a+(v-mx)*(y[i]-my),0)/sxx,a=my-b*mx,sse=y.reduce((s,v,i)=>s+(v-a-b*x[i])**2,0),sst=y.reduce((s,v)=>s+(v-my)**2,0);return{a,b,r2:1-sse/sst,se:Math.sqrt(sse/(n-2)/sxx),sxx}};
+ if(n<4||new Set(r.map(q=>q.t)).size<2){$("reg").innerHTML=$("regg").innerHTML="";$("regnote").textContent="回帰には4か月以上の異なる実績が必要です";return}
+ const x=r.map(q=>q.t),y=r.map(q=>q.t*q.u),m=fit(x,y),tc=[12.71,4.30,3.18,2.78,2.57,2.45,2.36,2.31,2.26,2.23][n-3]||2.2,ci=(f,d)=>`${(f.b-tc*f.se).toFixed(d)}〜${(f.b+tc*f.se).toFixed(d)}`,el=x.every(v=>v>0)&&y.every(v=>v>0)?fit(x.map(Math.log),y.map(Math.log)):null;
+ $("reg").innerHTML=card([["固定費の推定（月）",yen(m.a)],["1タスクの限界費用",m.b.toFixed(0)+"円（95%区間 "+ci(m,0)+"）"],["決定係数 R²",m.r2.toFixed(3)],["費用のタスク弾力性",el?el.b.toFixed(2)+"（95%区間 "+ci(el,2)+"）":"—"]]);
+ const x1=Math.max(...x)*1.05,x0=Math.min(...x)*.9,mxm=x.reduce((u,v)=>u+v)/n,s2=m.se**2*m.sxx,band=i=>tc*Math.sqrt(s2*(1/n+(i-mxm)**2/m.sxx)),g=Array.from({length:31},(_,i)=>x0+(x1-x0)*i/30),all=[...y,...g.map(i=>m.a+m.b*i+band(i)),...g.map(i=>m.a+m.b*i-band(i))],ym=Math.min(...all),yM=Math.max(...all),X=v=>60+(v-x0)/(x1-x0)*520,F=v=>190-(v-ym)/((yM-ym)||1)*175,P=(v,o)=>X(v)+","+F(m.a+m.b*v+o);
+ chart("regg","費用と成功タスク数の散布図と回帰直線",`<polygon fill="#a78bfa" opacity=".25" points="${g.map(i=>P(i,band(i))).join(" ")} ${[...g].reverse().map(i=>P(i,-band(i))).join(" ")}"/><polyline fill="none" stroke="#a78bfa" stroke-width="2" points="${g.map(i=>P(i,0)).join(" ")}"/>`+r.map((q,i)=>`<circle cx="${X(x[i])}" cy="${F(y[i])}" r="4" fill="#38bdf8"><title>${q.m}</title></circle>`).join("")+tx(30,F(yM)+10,oku(yM))+tx(30,F(ym),oku(ym))+tx(X(x0)+20,212,Math.round(x0).toLocaleString()+"件")+tx(X(x1)-20,212,Math.round(x1).toLocaleString()+"件")+tx(320,212,"成功タスク数（紫の帯は平均の95%区間）"));
+ $("regnote").textContent=`標本は${n}か月。時系列のトレンドを含むため、相関は因果関係を示しません`}
+function ptrend(){const fx=+$("fx").value||161.9,pasted=String($("pact").value||"").split("\n").map(l=>l.split(",").map(Number)).filter(a=>a.length>=3&&a.every(x=>x>=0)&&a[0]>0);
+ const dm=[[8,9000,700],[10,12500,950],[12,15000,1200],[15,21000,1700],[18,24000,1900],[22,30000,2300],[26,37000,2600],[30,44000,3000]],src=pasted.length?pasted:dm,n=Math.min(src.length,ACT.length);
+ const r=src.slice(0,n).map((a,i)=>({m:(i+3)%12+1+"月",ag:a[0],t:a[1],h:a[2],u:a[1]?ACT[i]/a[1]:0,pa:a[1]/a[0],roi:ACT[i]?a[2]*(+$("wage").value||0)/ACT[i]:0}));if(!r.length)return;
+ const mx=k=>Math.max(...r.map(q=>q[k]))||1,X=i=>30+i*(540/r.length),w=540/r.length,line=(k,c)=>`<polyline fill="none" stroke="${c}" stroke-width="2.5" points="${r.map((q,i)=>`${X(i)+w/2},${180-q[k]/mx(k)*155}`).join(" ")}"/>`;
+ $("ptrend").innerHTML=`<svg viewBox="0 0 600 200" style="max-width:100%" role="img" aria-label="生産性の推移">${r.map((q,i)=>`<rect x="${X(i)+8}" y="${180-q.t/mx("t")*155}" width="${w-16}" height="${q.t/mx("t")*155}" fill="#38bdf8" opacity=".35"/><text x="${X(i)+w/2}" y="195" text-anchor="middle" font-size="10" fill="#8b97b5">${q.m}</text>`).join("")}${line("u","#f08a24")}${line("pa","#4ade80")}<text x="30" y="12" font-size="10" fill="#8b97b5">最大：${mx("t").toLocaleString()}件、${mx("u").toFixed(0)}円、${mx("pa").toFixed(0)}件/体</text></svg>`;
+ analyze(r);
+ $("ptable").innerHTML="<tr><th>月</th><th>エージェント</th><th>成功タスク</th><th>件/体</th><th>単価</th><th>時間価値/費用</th></tr>"+r.map(q=>`<tr><td>${q.m}</td><td>${q.ag}</td><td>${q.t.toLocaleString()}</td><td>${q.pa.toFixed(0)}</td><td>${q.u.toFixed(0)}円</td><td>${q.roi.toFixed(2)}倍</td></tr>`).join("")}
+function make(){invest();const v=i=>Math.max(0,+$(i).value||0),fx=+$("fx").value||161.9,yen=x=>Math.round(x).toLocaleString()+"円";
+ const calc=mt=>{const cap=v("tps")*3600*730*v("ut")/100/1e6,n=cap?Math.max(1,Math.ceil(mt/cap)):NaN,power=n*v("kw")*730*v("pue")*v("kwh");
+  return{n,power,api:mt*v("ai")*fx,rent:n*v("rh")*730*fx+v("lab"),own:n*(v("bp")/((v("yr")||1)*12)+v("dc"))+power+v("lab")}},agmt=v("na")*v("tpa")*v("tok")/1000,mt=$("useag").checked?agmt:v("mt"),r=calc(mt);
+ $("agout").textContent=`月間 ${Math.round(agmt).toLocaleString()}百万トークン。同時稼働1本あたりに使える処理量は、平均稼働の場合 ${v("par")?Math.round(v("tps")*r.n/v("par")).toLocaleString():"—"}トークン/秒`;
+ if(!isFinite(r.n)){$("make").innerHTML="";$("verdict").textContent="処理量と稼働率を入力してください";return}
+ const o=[["API",r.api,"—","—"],["GPU賃借",r.rent,r.n+"基","賃借料に含む"],["GPU所有",r.own,r.n+"基",yen(r.power)]].map(a=>[...a,a[1]/(mt||1)]),best=[...o].sort((a,b)=>a[1]-b[1])[0];
+ $("make").innerHTML="<tr><th>方式</th><th>月額</th><th>GPU数</th><th>電気代/月</th><th>100万トークン単価</th></tr>"+o.map(a=>`<tr><td>${a[0]}</td><td>${yen(a[1])}</td><td>${a[2]}</td><td>${a[3]}</td><td>${yen(a[4])}</td></tr>`).join("");
+ $("verdict").textContent="この前提で最も安いのは「"+best[0]+"」です。";
+ const K=[["api","API","#38bdf8"],["rent","賃借","#fbbf24"],["own","所有","#4ade80"]],hi=Math.max(mt,1)*4,N=800,d=Array.from({length:N+1},(_,i)=>({x:hi*i/N,...calc(hi*i/N)})),low=q=>K.reduce((m,k)=>q[k[0]]<q[m[0]]?k:m);
+ const sw=[];for(let i=2;i<=N;i++)if(low(d[i])!==low(d[i-1]))sw.push({q:d[i],from:low(d[i-1]),to:low(d[i])});
+ const end=Math.max(mt*2,sw.length?sw.at(-1).q.x*1.4:0)||1,pts=d.filter(q=>q.x<=end),top=Math.max(...pts.flatMap(q=>[q.api,q.rent,q.own]))||1,X=x=>70+x/end*510,Y=y=>200-y/top*180,man=x=>Math.round(x/1e4).toLocaleString()+"万円",tk=x=>Math.round(x/100).toLocaleString()+"億";
+ let g="";for(let i=0;i<=4;i++){const y=top*i/4,x=end*i/4;g+=`<path d="M70 ${Y(y)}H580" stroke="#2a3350"/><text x="64" y="${Y(y)+4}" text-anchor="end" font-size="10" fill="#8b97b5">${man(y)}</text><text x="${X(x)}" y="228" text-anchor="middle" font-size="10" fill="#8b97b5">${tk(x)}tok</text>`}
+ pts.slice(1).forEach((q,i)=>g+=`<rect x="${X(pts[i].x)}" y="204" width="${X(q.x)-X(pts[i].x)+.5}" height="9" fill="${low(q)[2]}"/>`);
+ g+=K.map(k=>`<polyline fill="none" stroke="${k[2]}" stroke-width="2.5" points="${pts.map(q=>X(q.x)+","+Y(q[k[0]])).join(" ")}"/>`).join("");
+ sw.forEach((c,i)=>{const x=X(c.q.x),y=Y(c.q[c.to[0]]);g+=`<path d="M${x} 20V213" stroke="#f43f5e" stroke-dasharray="3"/><circle cx="${x}" cy="${y}" r="5" fill="#f43f5e"/><text x="${x}" y="${14+(i%2)*12}" text-anchor="middle" font-size="11" fill="#f43f5e">分岐${i+1}</text>`});
+ g+=`<path d="M${X(mt)} 30V213" stroke="#dfe6f5"/><text x="${X(mt)+4}" y="42" font-size="10" fill="#dfe6f5">現在</text>`;
+ $("be").innerHTML=`<svg viewBox="0 0 600 232" style="max-width:100%" role="img" aria-label="損益分岐点のグラフ">${g}</svg><div>${sw.length?sw.map((c,i)=>`<div><b style="color:#f43f5e">分岐${i+1}</b> 月${tk(c.q.x)}トークン（約${man(c.q[c.to[0]])}）：${c.from[1]} → ${c.to[1]}が最安</div>`).join(""):"この範囲では最安の方式は入れ替わりません"}</div>`;
+ ptrend();
+ const value=v("hr")*v("wage"),kwh=r.n*v("kw")*730*v("pue");
+ $("prod").innerHTML=[["浮いた時間の価値（月）",yen(value)],["最安方式の費用に対する倍率",best[1]?(value/best[1]).toFixed(1)+"倍":"—"],["自社GPUの電力量（月）",Math.round(kwh).toLocaleString()+" kWh"],["1kWhあたり百万トークン",kwh?(mt/kwh).toFixed(2):"—"]].map(a=>`<div><small>${a[0]}</small><b>${a[1]}</b></div>`).join("")}
+$("useag").onchange=make;$("pact").oninput=ptrend;ptrend();
+document.querySelectorAll(".mk").forEach(e=>e.oninput=make);$("fx").addEventListener?.("input",make);make();
+$("dr").oninput=invest;
+ready=true;swap();
+</script><script>
+const DICT=new Map([["ダミーデータ（円表示）", "Dummy data (shown in yen)"], ["為替 1ドル=", "FX: $1 ="], ["経営・経理", "Financials"], ["配賦", "Allocation"], ["施策と実績", "Impact"], ["調達判断", "Procurement"], ["分析", "Intelligence"], ["技術詳細", "Engineering"], ["年度着地予測（成り行き）", "Full-year forecast (baseline)"], ["年度予算との差異", "Variance to annual budget"], ["施策適用後の着地", "Full-year forecast with actions"], ["月次予実と予測（2026年度：4月〜翌3月）", "Monthly budget, actuals and forecast (FY2026: Apr–Mar)"], ["年度予算", "Annual budget"], ["円 月次成長率", "yen · Monthly growth"], ["% 施策の開始月", "% · Actions start in"], ["青は実績、紫は見込みと予測", "Blue: actual. Purple: estimate and forecast."], ["月", "Month"], ["区分", "Type"], ["予算", "Budget"], ["金額", "Amount"], ["差異", "Variance"], ["施策適用後", "With actions"], ["実績", "Actual"], ["見込み", "Estimate"], ["予測", "Forecast"], ["CSVをコピー", "Copy CSV"], ["請求実績（4月から1行に1か月分の金額・円）を貼ると置き換わります", "Paste billed actuals (yen, one month per line from April) to replace dummy data"], ["月次支出の予測（ファンチャート）", "Monthly spend forecast (fan chart)"], ["月予算", "Monthly budget"], ["青：実績、紫：予測の中央値。帯は濃い順に50%・80%・95%（過去の誤差からの推定）", "Blue: actual. Purple: median forecast. Bands from darkest: 50%, 80%, 95% (estimated from past errors)."], ["累計のステップチャートと予測の幅", "Cumulative step chart with forecast range"], ["灰：予算、青：実績、紫：予測、薄紫：およそ80%の幅（誤差が独立で同じ傾向という仮定）", "Gray: budget. Blue: actual. Purple: forecast. Light purple: about 80% range (assumes independent, identically distributed errors)."], ["平均絶対誤差率（MAPE）", "Mean absolute percentage error (MAPE)"], ["偏り（正は過小予測）", "Bias (positive = under-forecast)"], ["誤差のばらつき（RMSE）", "Error spread (RMSE)"], ["年度着地の幅", "Full-year range"], ["費用科目別（当月見込み、ダミー構成比）", "By account (current month, dummy mix)"], ["API利用料", "API fees"], ["GPU賃借料", "GPU rental"], ["ソフトウェア・DB利用料", "Software & DB fees"], ["減価償却費", "Depreciation"], ["費用の流れ（科目 → 配賦先）", "Cost flow (account → owner unit)"], ["カスタマー対応", "Customer support"], ["社内検索", "Internal search"], ["開発支援", "Developer assist"], ["未配賦", "Unallocated"], ["ソフトウェア・DB", "Software & DB"], ["科目の内訳は構成比で按分した仮の値です", "Account split is a placeholder prorated by mix"], ["責任者と予算", "Owners and budgets"], ["配賦先", "Unit"], ["責任者", "Owner"], ["費用", "Cost"], ["佐藤", "Sato"], ["鈴木", "Suzuki"], ["高橋", "Takahashi"], ["未設定", "Not set"], ["試算", "Estimated"], ["検証済み（ダミー）", "Verified (dummy)"], ["実現（ダミー）", "Realized (dummy)"], ["切り戻し（ダミー）", "Rolled back (dummy)"], ["1件", "1"], ["モデル置き換えの試算（品質は未検証）", "Model swap estimate (quality not verified)"], ["置き換え元", "From"], ["現行モデル（ダミー）", "Current model (dummy)"], ["置き換え先", "To"], ["置き換え先の単価（$/100万トークン）入力", "Target prices ($ per 1M tokens): input"], ["キャッシュ読", "cache read"], ["キャッシュ書", "cache write"], ["出力", "output"], ["トークン数の増減倍率", "Token count multiplier"], ["置き換え先の単価を4つ入力してください（使わない項目は0）", "Enter all four target prices (0 if unused)"], ["削減機会", "Savings opportunities"], ["削減率はダミーの固定値です。チェックした施策を合計に反映。重複分は順に適用して控除", "Savings rates are fixed dummy values. Checked actions are totalled, applied in sequence to remove overlap."], ["確度の下限", "Minimum confidence"], ["適用", "Apply"], ["施策", "Action"], ["削減/月", "Saving/month"], ["確度", "Confidence"], ["工数(人日)", "Effort (person-days)"], ["遅延", "Latency"], ["品質リスク", "Quality risk"], ["プレフィックス固定", "Stabilize prompt prefix"], ["短縮", "Lower"], ["低", "Low"], ["不要チャンク削除", "Drop unused chunks"], ["中", "Medium"], ["高", "High"], ["履歴の圧縮", "Compress history"], ["DBレプリカ縮小", "Fewer DB replicas"], ["微増", "Slightly higher"], ["重複検索のキャッシュ", "Cache duplicate searches"], ["GPU台数の調整", "Right-size GPU count"], ["小型モデルへ振り分け", "Route to small model"], ["前提（すべて仮の値。自社の値に置き換えてください）", "Assumptions (all placeholders; replace with your own)"], ["月間トークン数（百万）", "Monthly tokens (millions)"], ["API単価 $/100万（入出力の平均）", "API price $ per 1M (input/output average)"], ["GPU1基の処理量（トークン/秒）", "Throughput per GPU (tokens/s)"], ["平均稼働率 %", "Average utilization %"], ["GPU賃借料 $/時・基", "GPU rental $ per GPU-hour"], ["GPU購入額 円/基（サーバー込み）", "GPU purchase, yen each (incl. server)"], ["償却年数", "Depreciation years"], ["消費電力 kW/基（サーバー込み）", "Power kW per GPU (incl. server)"], ["電力単価 円/kWh", "Electricity yen/kWh"], ["設置・保守費 円/月・基", "Hosting & maintenance, yen/month per GPU"], ["運用人件費 円/月", "Operations staff cost, yen/month"], ["AIで浮いた時間 時間/月", "Hours saved by AI per month"], ["時間単価 円", "Hourly labor cost, yen"], ["エージェントから処理量を計算", "Derive volume from agents"], ["月間トークン数をここから計算する", "Calculate monthly tokens from these"], ["稼働エージェント数", "Active agents"], ["1体あたりタスク数/月", "Tasks per agent per month"], ["1タスクのトークン（千）", "Tokens per task (thousands)"], ["ピーク時の同時稼働数", "Peak concurrent agents"], ["API・GPU賃借・GPU所有の月額比較", "Monthly cost: API vs rented vs owned GPUs"], ["方式", "Option"], ["月額", "Per month"], ["GPU数", "GPUs"], ["電気代/月", "Power cost/month"], ["100万トークン単価", "Cost per 1M tokens"], ["GPU賃借", "Rented GPU"], ["GPU所有", "Owned GPU"], ["賃借料に含む", "In rent"], ["現在", "Now"], ["青：API、黄：賃借、緑：所有。縦軸は月額、横軸は月間トークン数。下の色帯は最安の方式。品質が同等という仮定です", "Blue: API. Yellow: rent. Green: own. Y: monthly cost. X: monthly tokens. The strip shows the cheapest option. Assumes equal quality."], ["生産性", "Productivity"], ["浮いた時間の価値（月）", "Value of hours saved (month)"], ["最安方式の費用に対する倍率", "Multiple of cheapest option's cost"], ["自社GPUの電力量（月）", "Own GPU energy (month)"], ["1kWhあたり百万トークン", "Million tokens per kWh"], ["棒：成功タスク数、橙の線：成功タスク単価、緑の線：エージェント1体あたりの成功タスク数（それぞれの最大値を上端に表示）", "Bars: successful tasks. Orange: cost per successful task. Green: successful tasks per agent. Maxima are shown at the top."], ["エージェント", "Agents"], ["成功タスク", "Successful tasks"], ["件/体", "Tasks/agent"], ["単価", "Unit cost"], ["時間価値/費用", "Time value / cost"], ["実績は「エージェント数,成功タスク数,浮いた時間」を4月から1行ずつ貼ります。費用は経営・経理タブの実績を使います", "Paste \"agents,successful tasks,hours saved\", one line per month from April. Costs come from the Financials tab."], ["投資評価（API利用と比べたGPU所有、税引前）", "Investment appraisal (owning GPUs vs API, pre-tax)"], ["割引率（年）", "Discount rate (annual)"], ["初期投資", "Initial investment"], ["正味現在価値（NPV）", "Net present value (NPV)"], ["内部収益率（IRR）", "Internal rate of return (IRR)"], ["回収期間（単純）", "Simple payback"], ["回収不可", "Never"], ["割引後の累積キャッシュフロー。赤は未回収、緑は回収後", "Cumulative discounted cash flow. Red: not yet recovered. Green: recovered."], ["費用増減の要因分解（直近の前月比）", "Cost change drivers (latest month on month)"], ["左の緑は費用減、右の赤は費用増", "Green (left): cost down. Red (right): cost up."], ["量の要因", "Volume effect"], ["単価の要因", "Unit-cost effect"], ["差し引き", "Net change"], ["前月からの増減", "Change from prior month"], ["回帰分析（月次費用と成功タスク数）", "Regression (monthly cost vs successful tasks)"], ["固定費の推定（月）", "Estimated fixed cost (month)"], ["1タスクの限界費用", "Marginal cost per task"], ["決定係数 R²", "R²"], ["費用のタスク弾力性", "Cost elasticity to tasks"], ["回帰には4か月以上の異なる実績が必要です", "Regression needs 4+ months of distinct actuals"], ["削減可能性（ダミー）", "Savings potential (dummy)"], ["API・トークン", "API & tokens"], ["RAG検索", "RAG retrieval"], ["ログ取込", "Import logs"], ["Claude Code / Cowork / Codex / Copilot の .json・.jsonl（複数可）。ブラウザー内で処理します", "Claude Code / Cowork / Codex / Copilot .json or .jsonl (multiple). Processed in your browser."], ["未登録モデルの仮単価（$/100万トークン）", "Default prices for unlisted models ($ per 1M tokens)"], ["入力", "Input"], ["モデル", "Model"], ["不明", "Unknown"], ["日付なし", "No date"], ["GPUメトリクス", "GPU metrics"], ["DCGM exporter・vLLMのPrometheus形式、または nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.total,power.draw --format=csv の出力", "DCGM exporter or vLLM Prometheus text, or output of nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.total,power.draw --format=csv"], ["読み込む", "Load"], ["定期取得URL", "Polling URL"], ["開始", "Start"], ["ここに貼り付け", "Paste here"], ["このHTMLをダウンロードして開いた場合のみ利用可。取得先のCORS許可も必要です", "Works only when this HTML is downloaded and opened locally. The endpoint must allow CORS."], ["GPU実行の内訳", "GPU execution breakdown"], ["簡略モデルによる推定（実測ではありません）。GPU費（ダミー月13,000ドル）を時間比で配分", "Simplified model estimate (not measured). GPU cost (dummy $13,000/month) split by time share."], ["計算", "Compute"], ["通信", "Communication"], ["同期待ち", "Sync wait"], ["仕事なし", "No work"], ["非計算の費用/月", "Non-compute cost/month"], ["取込期間の費用", "Cost in imported period"], ["キャッシュ率", "Cache hit rate"], ["キャッシュ改善の試算", "Cache improvement estimate"], ["同一ツール呼出", "Identical tool calls"], ["キャッシュ改善は、ヒット率を80%にした場合の仮定です", "Cache estimate assumes an 80% hit rate"], ["配賦と技術詳細の指標は取込ログ、経理の予実はダミーか貼付値、施策とGPUはダミー", "Allocation and log metrics: imported logs. Finance: dummy or pasted. Actions and GPU: dummy."], ["使用率", "Utilization"], ["SM稼働", "SM active"], ["メモリー", "Memory"], ["電力", "Power"], ["対応する指標がありません", "No supported metrics found"], ["使用量を読み取れるログがありません", "No logs with readable usage"], ["取得できません。URLとCORSを確認するか、貼り付けてください", "Fetch failed. Check the URL and CORS, or paste the text."], ["コピーしました", "Copied"], ["コピーできませんでした", "Copy failed"], ["候補モデル", "Candidate model"], ["モデル名", "Model name"], ["月次支出の予測と確率帯", "Monthly forecast with probability bands"], ["累計支出と予算", "Cumulative spend and budget"], ["科目から配賦先への費用の流れ", "Cost flow from account to unit"], ["損益分岐点のグラフ", "Break-even chart"], ["生産性の推移", "Productivity trend"], ["累積キャッシュフロー", "Cumulative cash flow"], ["費用と成功タスク数の散布図と回帰直線", "Scatter of cost vs tasks with regression line"]]),RULES=[["年度予算 (.+?) に対し、成り行きでは (.+?)、施策適用後は (.+?)。", "Against an annual budget of $1: baseline $2, with actions $3."], ["^(\\d+)月の(実績|見込み|予測)$", "$M1 $2"], ["月(\\d[\\d,]*)億トークン（約(.+?)）：(.+?) → (.+?)が最安", "$1 ×100M tokens/month (about $2): cheapest moves $3 → $4"], ["分岐(\\d+)", "BE$1"], ["この範囲では最安の方式は入れ替わりません", "The cheapest option does not change in this range"], ["この前提で最も安いのは「(.+?)」です。", "Cheapest under these assumptions: $1."], ["月間 ([\\d,]+)百万トークン。同時稼働1本あたりに使える処理量は、平均稼働の場合 (.+?)トークン/秒", "$1M tokens/month. Throughput per concurrent agent at average utilization: $2 tokens/s"], ["処理量と稼働率を入力してください", "Enter throughput and utilization"], ["最大：([\\d,]+)件、(\\d+)円、(\\d+)件/体", "Max: $1 tasks, ¥$2, $3 tasks/agent"], ["成功タスク数（紫の帯は平均の95%区間）", "Successful tasks (purple: 95% band for the mean)"], ["標本は(\\d+)か月。時系列のトレンドを含むため、相関は因果関係を示しません", "Sample: $1 months. The series trends over time, so correlation is not causation."], ["（95%区間 ", "(95% CI "], ["）$", ")"], ["成功タスク ([\\d,]+) → ([\\d,]+)件", "Successful tasks $1 → $2"], ["1件あたり (.+?) → (.+?)円", "Per task ¥$1 → ¥$2"], ["非計算時間の費用 (.+?)/月", "Non-compute time cost: $1/month"], ["増加 ", "Up "], ["削減 ", "Down "], ["（取込期間）", " (imported period)"], ["（月額・ダミー）", " (monthly, dummy)"], ["（一部は文字数からの推定）", " (partly estimated from text length)"], ["（使用量を読み取れません）", " (no readable usage)"], ["：(.+?)、(\\d+)件", ": $1, $2 records"], ["vLLMプレフィックスキャッシュ命中率", "vLLM prefix cache hit rate"], ["取得 (.+?)。通信・同期待ちはこれらの指標では分解できません", "Fetched $1. These metrics cannot separate communication or sync wait."], ["(\\d[\\d,]*)億tok", "$1×100M"], ["(\\d+)月 (?=[¥\\d])", "$M1 "], ["(\\d+)年目", "Year $1"], ["(-?[\\d.]+)〜(-?[\\d.]+)億円", "¥$1–$2 ×100M"], ["(-?[\\d.]+)億円", "¥$1×100M"], ["([+−-]?)(\\d[\\d,.]*)万円", "$W"], ["([+−-]?)(\\d[\\d,.]*)円", "$1¥$2"], ["(\\d+(?:\\.\\d+)?)倍", "$1×"], ["(\\d+(?:\\.\\d+)?)年$", "$1 yr"], ["(\\d[\\d,]*)基", "$1 GPUs"], ["(\\d[\\d,]*)件", "$1 tasks"], ["^(\\d+)月$", "$M1"], ["^円$", "yen"], ["^API → ", "API → "], ["賃借", "Rent"], ["所有", "Own"]].map(([a,b])=>[new RegExp(a,"g"),b]),MON="Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+let lang="ja";
+function tr(t){if(lang!="en"||!/[\u3040-\u30ff\u3400-\u9fff（）：「」、。〜]/.test(t))return t;const k=t.trim();if(DICT.has(k))return t.replace(k,()=>DICT.get(k));
+ let o=k;for(const[re,to]of RULES)o=o.replace(re,(...m)=>to=="$W"?m[1]+"¥"+Math.round(parseFloat(m[2].replace(/,/g,""))*1e4).toLocaleString("en-US"):to.replace("$M1",()=>MON[m[1]-1]).replace(/\$2$/,()=>DICT.get(m[2])??m[2]??"").replace(/\$(\d)/g,(x,i)=>DICT.get(m[i])??m[i]));
+ for(const[a,b]of DICT)if(a.length>=4&&o.includes(a))o=o.split(a).join(b);
+ return t.replace(k,()=>o.replace(/（/g," (").replace(/）/g,")").replace(/：/g,": ").replace(/、/g,", "))}
+const seen=new WeakMap();
+function node(n){if(n.parentNode?.tagName=="SCRIPT")return;const r=seen.get(n),ja=r&&r.out===n.data?r.ja:n.data,out=tr(ja);seen.set(n,{ja,out});if(n.data!==out)n.data=out}
+function walk(e){if(e.nodeType==3)return node(e);if(e.nodeType!=1||e.tagName=="SCRIPT")return;for(const a of["placeholder","aria-label","title","value"]){if(!e.hasAttribute(a)||(a=="value"&&e.id!="to"))continue;const k="data-ja-"+a;if(!e.hasAttribute(k))e.setAttribute(k,e.getAttribute(a));const v=tr(e.getAttribute(k));e.setAttribute(a,v);if(a=="value")e.value=v}e.childNodes.forEach(walk)}
+new MutationObserver(ms=>ms.forEach(m=>m.type=="characterData"?node(m.target):m.addedNodes.forEach(walk))).observe(document.body,{subtree:true,childList:true,characterData:true});
+function setLang(l){lang=l;document.documentElement.lang=l;try{localStorage.setItem("lang",l)}catch{}walk(document.body);document.getElementById("lang").textContent=l=="ja"?"English":"日本語"}
+document.getElementById("lang").onclick=()=>setLang(lang=="ja"?"en":"ja");
+let first="ja";try{first=localStorage.getItem("lang")||"ja"}catch{}setLang(first);
+</script>
+
+<style>
+#v2Setup{background:linear-gradient(135deg,#18243a,#161c2e);border:1px solid #3b5276;border-radius:12px;padding:16px;margin:16px 0}
+#v2Setup .v2head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+#v2Setup .v2grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+#v2Setup label{display:block;color:#b9c7df;font-size:12px}
+#v2Setup input,#v2Setup select{display:block;width:100%;box-sizing:border-box;margin-top:5px;padding:8px!important}
+#v2Setup .v2note{font-size:11px;color:#9aaac5;margin-top:10px}
+#v2Setup .v2result{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:14px}
+#v2Setup .v2metric{background:#10182a;border:1px solid #2a3350;border-radius:8px;padding:10px}
+#v2Setup .v2metric b{font-size:17px;display:block}
+#v2Refs{background:#131a2a;border:1px dashed #455574;border-radius:10px;padding:12px;margin-top:12px}
+#v2Refs summary{cursor:pointer;color:#b9c7df;font-weight:650}
+#v2Refs .v2grid{margin-top:12px}
+#v2Refs table{font-size:12px}
+#v2Refs input{width:88px}
+@media(max-width:700px){#v2Setup .v2grid,#v2Setup .v2result{grid-template-columns:1fr 1fr}}
+@media(max-width:430px){#v2Setup .v2grid,#v2Setup .v2result{grid-template-columns:1fr}}
+</style>
+<section id="v2Setup" aria-label="v2需要量と参照条件">
+ <div class="v2head">
+  <div><b>v2｜需要起点の自動推計</b><small>基本条件を入力すると、API費用・GPU必要台数・電力・設備・運用費の前提を連動して設定します。</small></div>
+  <label style="min-width:190px">推論モデルの規模<select id="v2Model"><option value="small">小型モデル</option><option value="medium" selected>中型モデル</option><option value="large">大型モデル</option></select></label>
+ </div>
+ <div class="v2grid">
+  <label>月間総トークン需要（百万）<input id="v2Tokens" type="number" min="0" step="100" value="30000"></label>
+  <label>入力トークン比率（%）<input id="v2InputShare" type="number" min="0" max="100" step="1" value="70"></label>
+  <label>月次需要成長率（%）<input id="v2Growth" type="number" step="0.5" value="3"></label>
+  <label>為替（円／ドル）<input id="v2Fx" type="number" min="0" step="0.1" value="161.9"></label>
+  <label>処理需要の変動<select id="v2Load"><option value="55">平準的（目標稼働率55%）</option><option value="40" selected>通常（目標稼働率40%）</option><option value="25">集中型（目標稼働率25%）</option></select></label>
+  <label>電力単価（円／kWh）<input id="v2Kwh" type="number" min="0" step="0.1" value="30"></label>
+  <label>GPUデータセンターPUE<input id="v2Pue" type="number" min="1" step="0.01" value="1.4"></label>
+ </div>
+ <div class="v2result" id="v2Summary"></div>
+ <div class="v2note">推計はモデル規模別の標準プロファイルを参照する簡易モデルです。トークン数だけで性能・価格は決まらないため、モデル規模、負荷変動、外部参照値を明示的に使います。参照値は初期サンプル値であり、最新の市場価格・ベンチマークを自動取得したものではありません。</div>
+ <details id="v2Refs">
+  <summary>外部参照データ（API価格・GPU性能・調達費・電力・運用単価）を確認・編集</summary>
+  <div class="v2grid">
+   <label>API入力単価（$/100万）<input id="v2ApiIn" type="number" min="0" step="any" value="2"></label>
+   <label>API出力単価（$/100万）<input id="v2ApiOut" type="number" min="0" step="any" value="8"></label>
+   <label>GPU実効処理量（tokens/sec/基）<input id="v2Tps" type="number" min="1" step="any" value="2500"></label>
+   <label>GPU賃借料（$/時・基）<input id="v2Rent" type="number" min="0" step="any" value="2.5"></label>
+   <label>GPU購入額（円/基・サーバー込み）<input id="v2Capex" type="number" min="0" step="any" value="6000000"></label>
+   <label>償却年数<input id="v2Years" type="number" min="1" step="1" value="5"></label>
+   <label>GPU・サーバー消費電力（kW/基）<input id="v2Kw" type="number" min="0" step="any" value="1.2"></label>
+   <label>設置・保守費（円/月・基）<input id="v2Dc" type="number" min="0" step="any" value="50000"></label>
+   <label>運用人件費（円/月）<input id="v2Labor" type="number" min="0" step="any" value="1500000"></label>
+   <label>AIで浮いた時間（時間/月）<input id="v2Hours" type="number" min="0" step="any" value="1000"></label>
+   <label>時間単価（円）<input id="v2Wage" type="number" min="0" step="any" value="4000"></label>
+  </div>
+  <div class="v2note">GPU処理量は選択モデルに対する持続的な実効値として扱います。実機・量子化・バッチサイズ・コンテキスト長・入出力比率で変わるため、ベンチマークで置き換えてください。電力単価は地域・契約別の実額を入力してください。</div>
+ </details>
+</section>
+<script>
+(function(){
+ const $=id=>document.getElementById(id);
+ const profiles={
+  small:{apiIn:.2,apiOut:.8,tps:6000,rent:1.5,capex:4500000,kw:.8,dc:40000,labor:1000000},
+  medium:{apiIn:2,apiOut:8,tps:2500,rent:2.5,capex:6000000,kw:1.2,dc:50000,labor:1500000},
+  large:{apiIn:5,apiOut:20,tps:900,rent:4,capex:10000000,kw:2.2,dc:80000,labor:2500000}
+ };
+ const yen=n=>Math.round(n).toLocaleString("ja-JP")+"円";
+ const num=id=>Math.max(0,Number($(id).value)||0);
+ const put=(id,v)=>{const e=$(id);if(e)e.value=String(v)};
+ function syncProfile(){
+  const p=profiles[$("v2Model").value]||profiles.medium;
+  for(const [k,v] of Object.entries({v2ApiIn:p.apiIn,v2ApiOut:p.apiOut,v2Tps:p.tps,v2Rent:p.rent,v2Capex:p.capex,v2Kw:p.kw,v2Dc:p.dc,v2Labor:p.labor}))put(k,v);
+  apply();
+ }
+ function apply(){
+  const total=num("v2Tokens"),share=Math.min(100,num("v2InputShare"))/100,outShare=1-share;
+  const fx=num("v2Fx")||161.9,api=(share*num("v2ApiIn")+outShare*num("v2ApiOut"));
+  const util=Math.min(90,Math.max(5,num("v2Load")));
+  put("mt",total);put("ai",api);put("tps",num("v2Tps"));put("ut",util);
+  put("rh",num("v2Rent"));put("bp",num("v2Capex"));put("yr",Math.max(1,num("v2Years")));
+  put("kw",num("v2Kw"));put("pue",Math.max(1,num("v2Pue")));put("kwh",num("v2Kwh"));
+  put("dc",num("v2Dc"));put("lab",num("v2Labor"));put("hr",num("v2Hours"));put("wage",num("v2Wage"));
+  put("fx",fx);put("gr",Number($("v2Growth").value)||0);
+  if($("useag"))$("useag").checked=false;
+  const tps=num("v2Tps"),hours=730,cap=tps*3600*hours*util/100/1e6;
+  const n=cap>0&&total>0?Math.ceil(total/cap):0;
+  const monthlyKwh=n*num("v2Kw")*hours*num("v2Pue");
+  const monthlyPower=monthlyKwh*num("v2Kwh");
+  $("v2Summary").innerHTML=[
+   ["月間入力トークン",Math.round(total*share).toLocaleString()+"百万"],
+   ["月間出力トークン",Math.round(total*outShare).toLocaleString()+"百万"],
+   ["API実効単価",api.toFixed(2)+" $/100万"],
+   ["GPU必要台数（概算）",n.toLocaleString()+"基"],
+   ["GPU電力消費（定格電力ベース）",Math.round(monthlyKwh).toLocaleString()+" kWh/月"],
+   ["電力料金（所有時）",yen(monthlyPower)],
+   ["API月額（概算）",yen(total*api*fx)],
+   ["GPU処理余力の前提","目標稼働率 "+util+"%"]
+  ].map(x=>'<div class="v2metric"><small>'+x[0]+'</small><b>'+x[1]+'</b></div>').join("");
+  if(typeof make==="function")make();
+  if(typeof invest==="function")invest();
+  if(typeof fin==="function")fin();
+ }
+ $("v2Model").addEventListener("change",syncProfile);
+ ["v2Tokens","v2InputShare","v2Growth","v2Fx","v2Load","v2Kwh","v2Pue","v2ApiIn","v2ApiOut","v2Tps","v2Rent","v2Capex","v2Years","v2Kw","v2Dc","v2Labor","v2Hours","v2Wage"].forEach(id=>$(id).addEventListener("input",apply));
+ 
+ function collapse(card,title){
+  if(!card||card.dataset.v2Collapsed==="1")return;
+  const d=document.createElement("details");d.className="advanced";d.innerHTML="<summary>"+title+"</summary>";
+  card.parentNode.insertBefore(d,card);d.appendChild(card);card.dataset.v2Collapsed="1";
+ }
+ const sourcing=document.querySelector('section[data-t="調達判断"]');
+ if(sourcing){const cards=sourcing.querySelectorAll(":scope > .card");collapse(cards[0],"詳細パラメータ（自動推計値の確認・手動調整）");collapse(cards[1],"エージェント数・タスク量から需要を計算する場合");}
+ const finance=document.querySelector('section[data-t="経営・経理"]');
+ const budgetRow=finance&&finance.querySelector("#budget")?.parentElement;
+ if(budgetRow){const d=document.createElement("details");d.className="advanced";d.innerHTML="<summary>予算・成長率の詳細設定</summary>";budgetRow.parentNode.insertBefore(d,budgetRow);d.appendChild(budgetRow);}
+ const actions=document.querySelector('section[data-t="施策と実績"]');
+ if(actions)collapse(actions.querySelector(":scope > .card"),"モデル置き換えの詳細設定");
+ $("v2Model").value="medium";
+ syncProfile();
+})();
+</script>
+</body></html>
